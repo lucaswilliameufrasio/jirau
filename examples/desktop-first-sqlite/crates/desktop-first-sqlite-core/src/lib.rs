@@ -109,7 +109,8 @@ impl StorageEngine {
     }
 
     pub fn open(path: &str) -> Result<Self, CoreError> {
-        let database = dbm_sqlite::Database::open(path, KV_MIGRATIONS)
+        let path = resolved_database_path(path).map_err(CoreError::StorageError)?;
+        let database = dbm_sqlite::Database::open(&path, KV_MIGRATIONS)
             .map_err(|err| CoreError::StorageError(err.to_string()))?;
         Ok(Self {
             database: Some(database),
@@ -191,6 +192,24 @@ impl Drop for StorageEngine {
             let _ = std::fs::remove_dir_all(directory);
         }
     }
+}
+
+/// O `dbm-sqlite` recusa um caminho que atravessa um symlink. No Apple, `/var` é um.
+fn resolved_database_path(path: &str) -> Result<String, String> {
+    let path = std::path::Path::new(path);
+    let name = path
+        .file_name()
+        .ok_or_else(|| "caminho sem nome de arquivo".to_string())?;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    let parent = parent.canonicalize().map_err(|err| err.to_string())?;
+    parent
+        .join(name)
+        .to_str()
+        .map(str::to_string)
+        .ok_or_else(|| "caminho não é unicode".to_string())
 }
 
 fn scratch_directory() -> std::path::PathBuf {
@@ -291,6 +310,27 @@ mod tests {
         }
         let store = StorageEngine::open(path).expect("reopen");
         assert_eq!(store.get_item("chave").expect("get"), Some("valor1".into()));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_sqlite_open_through_a_symlink_directory() {
+        let directory = scratch_directory();
+        std::fs::create_dir_all(&directory).expect("scratch");
+        let real = directory.join("real");
+        std::fs::create_dir_all(&real).expect("real");
+        let link = directory.join("link");
+        std::os::unix::fs::symlink(&real, &link).expect("symlink");
+        let path = link.join("app.sqlite");
+        let path = path.to_str().expect("unicode path");
+        {
+            let store = StorageEngine::open(path).expect("open");
+            store.set_item("chave", "valor").expect("set");
+        }
+        let store = StorageEngine::open(path).expect("reopen");
+        assert_eq!(store.get_item("chave").expect("get"), Some("valor".into()));
         drop(store);
         let _ = std::fs::remove_dir_all(&directory);
     }

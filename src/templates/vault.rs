@@ -276,18 +276,19 @@ impl VaultEngine {
         if key.len() != VAULT_KEY_LEN {
             return Err(VaultError::InvalidKey);
         }
-        match prior_vault(path)? {
+        let path = resolved_database_path(path).map_err(VaultError::DatabaseError)?;
+        match prior_vault(&path)? {
             PriorVault::Direct => {
-                let database = dbm_sqlite::Database::open(path, &[])
+                let database = dbm_sqlite::Database::open(&path, &[])
                     .map_err(|err| VaultError::DatabaseError(err.to_string()))?;
                 Self::from_database(database, key, None)
             }
             PriorVault::Plaintext(rows) => {
-                Self::adopt(path, key, |engine| engine.import_plaintext(&rows))
+                Self::adopt(&path, key, |engine| engine.import_plaintext(&rows))
             }
             PriorVault::Ciphertext(rows) => {
-                confirm_existing_key(path, key)?;
-                Self::adopt(path, key, |engine| engine.import_ciphertext(&rows))
+                confirm_existing_key(&path, key)?;
+                Self::adopt(&path, key, |engine| engine.import_ciphertext(&rows))
             }
         }
     }
@@ -848,6 +849,24 @@ fn scrub_backup(backup: &std::path::Path) -> Result<(), VaultError> {
     }
     std::fs::remove_file(backup).map_err(|err| VaultError::DatabaseError(err.to_string()))?;
     Ok(())
+}
+
+/// O `dbm-sqlite` recusa um caminho que atravessa um symlink. No Apple, `/var` é um.
+fn resolved_database_path(path: &str) -> Result<String, String> {
+    let path = std::path::Path::new(path);
+    let name = path
+        .file_name()
+        .ok_or_else(|| "caminho sem nome de arquivo".to_string())?;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    let parent = parent.canonicalize().map_err(|err| err.to_string())?;
+    parent
+        .join(name)
+        .to_str()
+        .map(str::to_string)
+        .ok_or_else(|| "caminho não é unicode".to_string())
 }
 
 fn scratch_directory() -> std::path::PathBuf {
