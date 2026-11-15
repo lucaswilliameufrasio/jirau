@@ -11,7 +11,7 @@ All of them were validated on an iOS simulator (Xcode 27.2) and an Android emula
 ## 📱 1. `all-platforms-showcase` (full setup)
 
 - **Platforms**: Android (Jetpack Compose), iOS (SwiftUI) and Desktop (Rune UI in pure Rust).
-- **Persistence**: embedded SQLite via `rusqlite` in the Rust core (`StorageEngine`).
+- **Persistence**: embedded SQLite through `dbm-sqlite` in the Rust core (`StorageEngine`).
 - **Android build**: Gradle (Kotlin DSL + version catalog). Gradle compiles the Rust core through `scripts/build-android-ffi.sh` before every build.
 - **UI theme**: Material 3 extended. **Plugins**: `logger`, `analytics`.
 - **Tests**: UniFFI integration tests, Android instrumented tests (ViewModel + Compose UI against the real Rust core) and iOS XCTest.
@@ -47,7 +47,7 @@ jirau new mobile-gradle-starter \
 ## 🖥️ 3. `desktop-first-sqlite` (desktop)
 
 - **Platforms**: Desktop (Rune UI, GPU-accelerated).
-- **Persistence**: local SQLite via `rusqlite` in the core.
+- **Persistence**: local SQLite through `dbm-sqlite` in the core.
 - **No FFI**: the desktop app uses the Rust crate directly.
 
 ```bash

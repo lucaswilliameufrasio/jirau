@@ -56,7 +56,7 @@ meu-app/
 ├── .mise.toml               # Toolchains fixadas (JDK 25 LTS, Rust 1.99.1)
 ├── Makefile                 # Atalhos: setup, doctor, test, android-ffi, ios-ffi, ...
 ├── crates/
-│   ├── meu-app-core/        # Lógica de negócio pura (sem FFI, SQLite opcional com rusqlite)
+│   ├── meu-app-core/        # Lógica de negócio pura (sem FFI, SQLite opcional pelo dbm-sqlite)
 │   ├── meu-app-ffi/         # Definições e proc-macros do Mozilla UniFFI (mobile)
 │   └── meu-app-desktop/     # (Opcional) App Desktop em Rust puro com Rune UI
 ├── android/                 # (Opcional) Projeto Android nativo Jetpack Compose (Gradle)
@@ -82,7 +82,7 @@ meu-app/
 ### Princípios da arquitetura
 1. **Separação estrita entre `core` e consumidores:** O `core` contém apenas as regras de negócio em Rust puro. O app desktop consome o `core` diretamente; as plataformas móveis consomem via `ffi`.
 2. **Desktop em Rust puro:** A crate `crates/<slug>-desktop` usa o framework [Rune](https://github.com/anomalyco/rune), aproveitando a GPU com renderização moderna e reatividade de alta performance.
-3. **Persistência local transparente:** Suporte opcional a SQLite embutido via `rusqlite` (`--sqlite`), com `StorageEngine` no core Rust e bindings nativos para Kotlin e Swift.
+3. **Persistência local transparente:** Suporte opcional a SQLite embutido pelo `dbm-sqlite` (`--sqlite`). O core Rust abre o arquivo, migra e só então entrega a conexão. Os bindings de Kotlin e Swift chamam esse core.
 4. **Gradle é o sistema de build do Android:** Kotlin DSL com caches agressivos e wrapper incluso. O suporte ao JetBrains Amper foi removido (o modo plugin do Gradle foi descontinuado e o Amper standalone ainda não tem versão estável 1.0); `--amper` agora falha com uma explicação.
 5. **Um só pipeline de build:** `scripts/build-ios-ffi.sh` e `scripts/build-android-ffi.sh` são os mesmos scripts usados pelo jirau, pelo `make`, pela CI, pelo Android Studio e pelo Xcode. O Gradle roda o script do Android automaticamente no `preBuild` (escolha as ABIs com `-Pjirau.rustAbis=x86_64`).
 6. **Artefatos gerados fora do versionamento:** Bindings Kotlin (`android/app/build/generated/uniffi`), bindings Swift (`ios/Generated/`), `jniLibs/` e o XCFramework são regerados automaticamente.
@@ -127,7 +127,7 @@ Fluxo direto inspirado no ecossistema Flutter:
 
 ## 📌 Versões Fixadas das Tecnologias
 
-Todas as versões usadas pelos projetos gerados ficam numa única fonte, [`src/templates/versions.rs`](src/templates/versions.rs). O [`scripts/check-template-versions.sh`](scripts/check-template-versions.sh) compara essas versões com os registros oficiais e faz a CI falhar quando alguma está desatualizada.
+As versões de registro usadas pelos projetos gerados ficam em [`src/templates/versions.rs`](src/templates/versions.rs). O [`scripts/check-template-versions.sh`](scripts/check-template-versions.sh) compara as que ele lista com os registros oficiais e faz a CI falhar quando alguma está desatualizada. O pin do `dbm-sqlite` nesse arquivo é um commit git, não uma versão do crates.io, e o script não o confere.
 
 | Área | Versão |
 | :--- | :--- |
@@ -140,7 +140,8 @@ Todas as versões usadas pelos projetos gerados ficam numa única fonte, [`src/t
 | Compose BOM | 2026.09.00 |
 | Android NDK | 30.0.16248370 |
 | UniFFI | 0.32 |
-| rusqlite | 0.41 |
+| dbm-sqlite | git `8fe296fd5c7517a9590e388c2ec38c217910b0b5` |
+| rusqlite | 0.41 (template vault; o core SQLite do starter recebe essa crate pelo dbm-sqlite) |
 | aws-lc-rs | 1.19 |
 | Swift | modo de linguagem Swift 6 |
 | iOS | deployment target 17+ |
@@ -193,7 +194,7 @@ O `jirau doctor` diagnostica e ajuda a instalar os itens necessários:
 A pasta [`examples/`](examples/) contém projetos regerados a partir dos templates para demonstrar cada combinação:
 
 - **[`secure-vault`](examples/secure-vault/)**: App real e funcional de **gerenciador de senhas e cofre local** (o template `vault`): SQLite cifrado, busca em tempo real, gerador criptográfico de senhas e medidor de entropia no core Rust, além das UIs em Jetpack Compose, SwiftUI e Rune desktop. O template `vault` é sincronizado a partir deste exemplo com `scripts/sync-vault-template.py`.
-- **[`all-platforms-showcase`](examples/all-platforms-showcase/)**: App com **todas as plataformas ativas** (Android Jetpack Compose + iOS SwiftUI + Desktop Rune UI), SQLite embutido (`rusqlite`), tema Material 3 estendido e testes de ciclo de vida FFI.
+- **[`all-platforms-showcase`](examples/all-platforms-showcase/)**: App com **todas as plataformas ativas** (Android Jetpack Compose + iOS SwiftUI + Desktop Rune UI), SQLite embutido (`dbm-sqlite`), tema Material 3 estendido e testes de ciclo de vida FFI.
 - **[`mobile-gradle-starter`](examples/mobile-gradle-starter/)**: Arquitetura só mobile (Android + iOS) com Gradle (Kotlin DSL) padrão e estado em memória reativo.
 - **[`desktop-first-sqlite`](examples/desktop-first-sqlite/)**: App Desktop nativo em Rust usando diretamente o `StorageEngine` SQLite, sem ponte de FFI.
 

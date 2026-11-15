@@ -89,7 +89,7 @@ pub struct NewArgs {
     #[arg(long)]
     pub storage: Option<String>,
 
-    /// Enable embedded SQLite via rusqlite
+    /// Enable embedded SQLite through dbm-sqlite
     #[arg(long)]
     pub sqlite: bool,
 

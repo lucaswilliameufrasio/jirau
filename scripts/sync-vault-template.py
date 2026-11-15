@@ -59,6 +59,7 @@ edition = "{edition}"
 [dependencies]
 serde = {{ version = "{serde}", features = ["derive"] }}
 serde_json = "{serde_json}"
+dbm-sqlite = {{ git = "https://github.com/lucaswilliameufrasio/dbm-sqlite", rev = "{dbm_sqlite_rev}" }}
 rusqlite = {{ version = "{rusqlite}", features = ["bundled"] }}
 uuid = {{ version = "{uuid}", features = ["v4", "fast-rng"] }}
 thiserror = "{thiserror}"
@@ -68,6 +69,7 @@ aws-lc-rs = "{aws_lc_rs}"
         edition = versions::RUST_EDITION,
         serde = versions::SERDE,
         serde_json = versions::SERDE_JSON,
+        dbm_sqlite_rev = versions::DBM_SQLITE_REV,
         rusqlite = versions::RUSQLITE,
         uuid = versions::UUID,
         thiserror = versions::THISERROR,

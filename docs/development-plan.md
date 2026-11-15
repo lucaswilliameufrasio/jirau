@@ -11,7 +11,7 @@ Nov 7, 2026 · Lucas Eufrasio
 > - The Rust core is really linked on both platforms via UniFFI library mode, through `scripts/build-ios-ffi.sh` and `scripts/build-android-ffi.sh` (the latter is invoked by Gradle in `preBuild`).
 > - Pinned versions no longer have `libs.versions.toml` and `Cargo.toml` as their source of truth: they now live in `src/templates/versions.rs` and are checked against the official registries by `scripts/check-template-versions.sh`. The versions mentioned in "Fast builds" (Gradle 8.14, etc.) are satchel's versions at the time.
 > - Android uses Gradle only. Amper was supported for a while and then removed (its Gradle plugin mode was discontinued and standalone Amper has no stable 1.0).
-> - There is desktop support (Rune UI), SQLite (`rusqlite`), a `vault` template with encryption, and an English/Portuguese CLI (`--lang`).
+> - There is desktop support (Rune UI), SQLite (`dbm-sqlite`), a `vault` template with encryption, and an English/Portuguese CLI (`--lang`).
 >
 > See the [README](../README.md) for the current state.
 

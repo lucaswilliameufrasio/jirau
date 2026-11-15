@@ -458,14 +458,16 @@ mod tests {
         let core_cargo =
             std::fs::read_to_string(root.join("crates/tucupi-app-core/Cargo.toml")).unwrap();
         assert!(core_cargo.contains(&format!(
-            "rusqlite = {{ version = \"{}\"",
-            versions::RUSQLITE
+            "dbm-sqlite = {{ git = \"https://github.com/lucaswilliameufrasio/dbm-sqlite\", rev = \"{}\" }}",
+            versions::DBM_SQLITE_REV
         )));
+        assert!(!core_cargo.contains("rusqlite"));
 
         let core_lib =
             std::fs::read_to_string(root.join("crates/tucupi-app-core/src/lib.rs")).unwrap();
         assert!(core_lib.contains("StorageEngine"));
         assert!(core_lib.contains("kv_store"));
+        assert!(core_lib.contains("dbm_sqlite::Database::open"));
 
         let jirau_toml = std::fs::read_to_string(root.join("jirau.toml")).unwrap();
         assert!(jirau_toml.contains("storage = \"sqlite\""));

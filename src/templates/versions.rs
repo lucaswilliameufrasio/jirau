@@ -1,10 +1,11 @@
 //! Única fonte das versões fixadas nos projetos gerados pelo jirau.
 //!
-//! Todas foram conferidas nos registros oficiais (Gradle, Google Maven, Maven
-//! Central, crates.io, Adoptium, GitHub Releases) em `VERIFIED_ON`. Para
-//! revalidar, rode `scripts/check-template-versions.sh` na raiz do repositório
-//! do jirau: ele falha quando alguma versão daqui deixou de ser a estável mais
-//! recente.
+//! As versões de registro foram conferidas nos registros oficiais (Gradle,
+//! Google Maven, Maven Central, crates.io, Adoptium, GitHub Releases) em
+//! `VERIFIED_ON`. Para revalidar, rode `scripts/check-template-versions.sh` na
+//! raiz do repositório do jirau: ele falha quando alguma versão que ele lista
+//! deixou de ser a estável mais recente. O commit do `dbm-sqlite` fica neste
+//! arquivo e não é uma versão do crates.io; o script não o confere.
 
 /// Data da última conferência com os registros oficiais.
 pub const VERIFIED_ON: &str = "2026-11-09";
@@ -50,6 +51,8 @@ pub const IOS_DEPLOYMENT_TARGET: &str = "17.0";
 // --- Crates Rust (requisitos semver do Cargo) -------------------------------------
 pub const UNIFFI: &str = "0.32";
 pub const RUSQLITE: &str = "0.41";
+/// Commit do `dbm-sqlite` consumido pelo `*-core`. A crate não está no crates.io.
+pub const DBM_SQLITE_REV: &str = "8fe296fd5c7517a9590e388c2ec38c217910b0b5";
 pub const SERDE: &str = "1";
 pub const SERDE_JSON: &str = "1";
 pub const THISERROR: &str = "2";

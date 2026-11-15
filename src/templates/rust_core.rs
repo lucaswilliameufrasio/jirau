@@ -8,8 +8,8 @@ pub fn core_cargo_toml(ctx: &TemplateContext) -> String {
     );
     if ctx.storage == "sqlite" {
         deps.push_str(&format!(
-            "\nrusqlite = {{ version = \"{}\", features = [\"bundled\"] }}",
-            versions::RUSQLITE
+            "\ndbm-sqlite = {{ git = \"https://github.com/lucaswilliameufrasio/dbm-sqlite\", rev = \"{}\" }}",
+            versions::DBM_SQLITE_REV
         ));
     }
 
@@ -31,85 +31,145 @@ edition = "{edition}"
 pub fn core_lib_rs(ctx: &TemplateContext) -> String {
     let sqlite_code = if ctx.storage == "sqlite" {
         r#"
+const KV_MIGRATIONS: &[dbm_sqlite::Migration<'static>] = &[dbm_sqlite::Migration {
+    version: "20261115000000000001",
+    sql: "CREATE TABLE IF NOT EXISTS kv_store (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+)",
+}];
+
 pub struct StorageEngine {
-    conn: rusqlite::Connection,
+    database: Option<dbm_sqlite::Database>,
+    scratch: Option<std::path::PathBuf>,
 }
 
 impl StorageEngine {
+    // O journal precisa de um arquivo. O diretório some quando o engine cai.
     pub fn in_memory() -> Result<Self, CoreError> {
-        let conn = rusqlite::Connection::open_in_memory()
-            .map_err(|e| CoreError::StorageError(e.to_string()))?;
-        Self::init(conn)
+        let directory = scratch_directory();
+        std::fs::create_dir_all(&directory)
+            .map_err(|err| CoreError::StorageError(err.to_string()))?;
+        let path = directory.join("app.sqlite");
+        let Some(path) = path.to_str() else {
+            let _ = std::fs::remove_dir_all(&directory);
+            return Err(CoreError::StorageError(
+                "caminho do arquivo temporário não é unicode".to_string(),
+            ));
+        };
+        match Self::open(path) {
+            Ok(mut engine) => {
+                engine.scratch = Some(directory);
+                Ok(engine)
+            }
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&directory);
+                Err(err)
+            }
+        }
     }
 
     pub fn open(path: &str) -> Result<Self, CoreError> {
-        let conn = rusqlite::Connection::open(path)
-            .map_err(|e| CoreError::StorageError(e.to_string()))?;
-        Self::init(conn)
+        let database = dbm_sqlite::Database::open(path, KV_MIGRATIONS)
+            .map_err(|err| CoreError::StorageError(err.to_string()))?;
+        Ok(Self {
+            database: Some(database),
+            scratch: None,
+        })
     }
 
-    fn init(conn: rusqlite::Connection) -> Result<Self, CoreError> {
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS kv_store (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )",
-            [],
-        )
-        .map_err(|e| CoreError::StorageError(e.to_string()))?;
-        Ok(Self { conn })
+    fn connection(&self) -> Result<dbm_sqlite::ConnectionGuard<'_>, CoreError> {
+        let database = self
+            .database
+            .as_ref()
+            .ok_or_else(|| CoreError::StorageError("a conexão já foi encerrada".to_string()))?;
+        database
+            .connection()
+            .map_err(|err| CoreError::StorageError(err.to_string()))
     }
 
     pub fn set_item(&self, key: &str, value: &str) -> Result<(), CoreError> {
-        self.conn
+        let connection = self.connection()?;
+        connection
             .execute(
                 "INSERT INTO kv_store (key, value) VALUES (?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                rusqlite::params![key, value],
+                [key, value],
             )
-            .map_err(|e| CoreError::StorageError(e.to_string()))?;
+            .map_err(|err| CoreError::StorageError(err.to_string()))?;
         Ok(())
     }
 
     pub fn get_item(&self, key: &str) -> Result<Option<String>, CoreError> {
-        let mut stmt = self
-            .conn
+        let connection = self.connection()?;
+        let mut statement = connection
             .prepare("SELECT value FROM kv_store WHERE key = ?1")
-            .map_err(|e| CoreError::StorageError(e.to_string()))?;
-        let mut rows = stmt
-            .query(rusqlite::params![key])
-            .map_err(|e| CoreError::StorageError(e.to_string()))?;
-        if let Some(row) = rows.next().map_err(|e| CoreError::StorageError(e.to_string()))? {
-            let val: String = row.get(0).map_err(|e| CoreError::StorageError(e.to_string()))?;
-            Ok(Some(val))
+            .map_err(|err| CoreError::StorageError(err.to_string()))?;
+        let mut rows = statement
+            .query([key])
+            .map_err(|err| CoreError::StorageError(err.to_string()))?;
+        if let Some(row) = rows
+            .next()
+            .map_err(|err| CoreError::StorageError(err.to_string()))?
+        {
+            let value: String = row
+                .get(0)
+                .map_err(|err| CoreError::StorageError(err.to_string()))?;
+            Ok(Some(value))
         } else {
             Ok(None)
         }
     }
 
     pub fn list_items(&self) -> Result<Vec<(String, String)>, CoreError> {
-        let mut stmt = self
-            .conn
+        let connection = self.connection()?;
+        let mut statement = connection
             .prepare("SELECT key, value FROM kv_store ORDER BY key")
-            .map_err(|e| CoreError::StorageError(e.to_string()))?;
-        let rows = stmt
+            .map_err(|err| CoreError::StorageError(err.to_string()))?;
+        let rows = statement
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| CoreError::StorageError(e.to_string()))?;
+            .map_err(|err| CoreError::StorageError(err.to_string()))?;
         let mut result = Vec::new();
-        for r in rows {
-            result.push(r.map_err(|e| CoreError::StorageError(e.to_string()))?);
+        for row in rows {
+            result.push(row.map_err(|err| CoreError::StorageError(err.to_string()))?);
         }
         Ok(result)
     }
 
     pub fn delete_item(&self, key: &str) -> Result<bool, CoreError> {
-        let count = self
-            .conn
-            .execute("DELETE FROM kv_store WHERE key = ?1", rusqlite::params![key])
-            .map_err(|e| CoreError::StorageError(e.to_string()))?;
+        let connection = self.connection()?;
+        let count = connection
+            .execute("DELETE FROM kv_store WHERE key = ?1", [key])
+            .map_err(|err| CoreError::StorageError(err.to_string()))?;
         Ok(count > 0)
     }
 }
+
+impl Drop for StorageEngine {
+    fn drop(&mut self) {
+        self.database.take();
+        if let Some(directory) = self.scratch.take() {
+            let _ = std::fs::remove_dir_all(directory);
+        }
+    }
+}
+
+fn scratch_directory() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "jirau-scratch-{}-{}-{}",
+        std::process::id(),
+        n,
+        nanos
+    ))
+}
+
 "#
     } else {
         ""
@@ -133,6 +193,29 @@ impl StorageEngine {
 
         assert!(store.delete_item("chave").unwrap());
         assert_eq!(store.get_item("chave").unwrap(), None);
+    }
+
+    #[test]
+    fn test_sqlite_reopen_keeps_the_row() {
+        let directory = std::env::temp_dir().join(format!(
+            "jirau-reopen-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).expect("scratch");
+        let path = directory.join("app.sqlite");
+        let path = path.to_str().expect("unicode path");
+        {
+            let store = StorageEngine::open(path).expect("open");
+            store.set_item("chave", "valor1").expect("set");
+        }
+        let store = StorageEngine::open(path).expect("reopen");
+        assert_eq!(store.get_item("chave").expect("get"), Some("valor1".into()));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 "#
     } else {

@@ -6,4 +6,4 @@ edition = "2024"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
-rusqlite = { version = "0.41", features = ["bundled"] }
+dbm-sqlite = { git = "https://github.com/lucaswilliameufrasio/dbm-sqlite", rev = "8fe296fd5c7517a9590e388c2ec38c217910b0b5" }
