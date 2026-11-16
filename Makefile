@@ -12,11 +12,12 @@ CARGO          ?= $(shell command -v cargo 2>/dev/null || echo "$$HOME/.cargo/bi
 RUSTUP         ?= $(shell command -v rustup 2>/dev/null || echo "$$HOME/.cargo/bin/rustup")
 ADB            ?= $(shell command -v adb 2>/dev/null || echo "$$HOME/Android/Sdk/platform-tools/adb")
 
-.PHONY: all help setup doctor devices test test-unit test-integration check clippy format format-check validate build clean
+.PHONY: all help menu setup doctor devices test test-unit test-integration check clippy format format-check validate build clean
 
-all: help
+all: menu
 
 help:
+	@echo "Execute make para abrir o menu guiado. Alvos diretos são próprios para automação."
 	@echo "🪵 jirau - Comandos disponíveis:"
 	@echo ""
 	@echo "🛠️  Setup & Ambiente:"
@@ -28,7 +29,7 @@ help:
 	@echo "  make test                   - Executa todos os testes unitários e de integração"
 	@echo "  make test-unit              - Roda apenas os testes unitários rápidos"
 	@echo "  make test-integration       - Roda testes de integração de scaffolding e doctor"
-	@echo "  make check                  - Executa cargo check e cargo clippy"
+	@echo "  make check                  - Executa cargo check"
 	@echo "  make clippy                 - Executa cargo clippy com -D warnings"
 	@echo "  make format                 - Formata o código Rust (cargo fmt)"
 	@echo "  make format-check           - Valida a formatação sem alterar arquivos"
@@ -38,14 +39,25 @@ help:
 	@echo "  make build                  - Compila o binário da CLI jirau em release"
 	@echo "  make clean                  - Limpa a pasta target/ e caches"
 
+menu:
+	@MAKE_COMMAND="$(MAKE)" sh scripts/make-menu.sh \
+		'setup|Preparar ambiente Android e Rust (instala ferramentas)' \
+		'doctor|Diagnosticar ambiente' \
+		'devices|Listar dispositivos conectados' \
+		'validate|Validar formatação, Clippy e todos os testes' \
+		'test|Executar testes unitários e de integração' \
+		'build|Compilar CLI em release' \
+		'format|Formatar código Rust (altera arquivos)' \
+		'clean|Limpar artefatos de build (remove arquivos)'
+
 setup:
 	@echo "==> [1/3] Verificando ambiente Android e NDK..."
 	@if [ -f scripts/setup-android-env.sh ]; then ./scripts/setup-android-env.sh; fi
 	@echo "==> [2/3] Instalando targets Android para cargo-ndk..."
-	@$(RUSTUP) target add aarch64-linux-android x86_64-linux-android armv7-linux-androideabi i686-linux-android 2>/dev/null || true
+	@$(RUSTUP) target add aarch64-linux-android x86_64-linux-android armv7-linux-androideabi i686-linux-android
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
 		echo "==> [3/3] Instalando targets iOS (Apple Silicon)..."; \
-		$(RUSTUP) target add aarch64-apple-ios aarch64-apple-ios-sim 2>/dev/null || true; \
+		$(RUSTUP) target add aarch64-apple-ios aarch64-apple-ios-sim; \
 	fi
 	@echo "Setup do jirau concluído!"
 

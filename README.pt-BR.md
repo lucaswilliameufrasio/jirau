@@ -50,6 +50,10 @@ Abordagens tradicionais de compartilhamento de código ou te forçam a abrir mã
 
 Ao executar `jirau new meu-app`, um workspace Cargo modular é criado com os apps nativos como pastas irmãs:
 
+No projeto gerado, execute `make` para abrir o menu guiado, com opções adequadas
+às plataformas escolhidas. Os alvos diretos continuam disponíveis para automação.
+No repositório do próprio Jirau, `make` também abre um menu de desenvolvimento.
+
 ```text
 meu-app/
 ├── Cargo.toml               # Workspace Cargo unificado

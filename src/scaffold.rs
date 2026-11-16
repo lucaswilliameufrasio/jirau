@@ -152,6 +152,10 @@ impl Scaffolder {
         w.write(".gitignore", root::root_gitignore())?;
         w.write(".mise.toml", root::root_mise_toml())?;
         w.write("Makefile", root::root_makefile(ctx))?;
+        w.write(
+            "scripts/make-menu.sh",
+            include_str!("../scripts/make-menu.sh"),
+        )?;
         // Docs em inglês (padrão) e português.
         w.write("TESTING_STANDARD.md", root::testing_standard_md_en(ctx))?;
         w.write(
@@ -497,8 +501,43 @@ mod tests {
                 line
             );
         }
-        assert!(makefile.contains("ios-ffi:\n\t@$(RUN) ./scripts/build-ios-ffi.sh debug"));
+        assert!(makefile.contains("@$(RUN) ./scripts/build-ios-ffi.sh debug"));
         assert!(makefile.contains("ios-project: ios-ffi"));
+    }
+
+    #[test]
+    fn test_generated_menu_matches_platforms_and_cancels_cleanup() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let temp = tempdir().unwrap();
+        let ctx = TemplateContext::new("Menu App", "com.example.menu", vec!["android".to_string()]);
+        Scaffolder::create_project(&ctx, temp.path()).unwrap();
+        let root = temp.path().join("menu-app");
+        let mut child = Command::new("make")
+            .current_dir(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"invalid\n14\nn\n0\n")
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("Opção inválida"));
+        assert!(text.contains("Limpeza cancelada"));
+        assert!(text.contains("APK Android"));
+        assert!(!text.contains("simulador iOS"));
+        assert!(!text.contains("aplicativo desktop"));
+        assert_eq!(
+            fs::read(root.join("scripts/make-menu.sh")).unwrap(),
+            fs::read(root.join(".jirau/template-base/scripts/make-menu.sh")).unwrap()
+        );
     }
 
     #[test]

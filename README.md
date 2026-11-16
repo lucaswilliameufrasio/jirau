@@ -50,6 +50,10 @@ Traditional code-sharing approaches either force you to give up the native exper
 
 Running `jirau new my-app` creates a modular Cargo workspace with the native apps as sibling folders:
 
+Run `make` in a generated project for a guided menu tailored to its selected
+platforms. Direct targets remain available for automation. Running `make` in
+the Jirau repository also opens a development menu.
+
 ```text
 my-app/
 ├── Cargo.toml               # Unified Cargo workspace

@@ -201,6 +201,46 @@ pub fn root_makefile(ctx: &TemplateContext) -> String {
     let has_ios = ctx.platforms.contains(&"ios".to_string());
     let has_desktop = ctx.platforms.contains(&"desktop".to_string());
 
+    let mut menu_entries = vec![
+        "setup|Preparar ambiente (instala ferramentas)",
+        "doctor|Diagnosticar ambiente",
+        "devices|Listar dispositivos conectados",
+        "test-core|Executar testes Rust do workspace",
+        "check|Verificar código Rust e executar Clippy",
+        "build-core|Compilar o workspace Rust",
+        "format|Formatar código Rust (altera arquivos)",
+    ];
+    if has_android {
+        menu_entries.extend([
+            "run-android|Compilar, instalar e abrir Android (requer jirau e dispositivo)",
+            "test-android|Executar testes Android no host",
+            "test-android-device|Executar testes Android em dispositivo conectado",
+            "apk-debug|Gerar APK Android de debug",
+            "apk-release|Gerar APK Android de release",
+            "android-ffi|Gerar biblioteca e bindings Android",
+        ]);
+    }
+    if has_ios {
+        menu_entries.extend([
+            "run-ios|Compilar, instalar e abrir iOS (requer jirau e simulador)",
+            "test-ios|Executar testes iOS (macOS e simulador ativo)",
+            "build-ios|Compilar app para simulador iOS (macOS)",
+            "ios-ffi|Gerar biblioteca e bindings iOS",
+        ]);
+    }
+    if has_desktop {
+        menu_entries.extend([
+            "build-desktop|Compilar aplicativo desktop",
+            "run-desktop|Executar aplicativo desktop",
+        ]);
+    }
+    menu_entries.push("clean|Limpar artefatos de build (remove arquivos)");
+    let menu_args = menu_entries
+        .iter()
+        .map(|entry| format!("'{entry}'"))
+        .collect::<Vec<_>>()
+        .join(" ");
+
     let mut help_entries = vec![
         "  make setup                  - Instala/verifica dependências de ambiente (mise, Java, Rust targets)",
         "  make doctor                 - Executa diagnóstico do ambiente de desenvolvimento",
@@ -266,12 +306,10 @@ pub fn root_makefile(ctx: &TemplateContext) -> String {
         setup_steps.push(
             "\t@if [ -f scripts/setup-android-env.sh ]; then ./scripts/setup-android-env.sh; fi",
         );
-        setup_steps.push("\t@$(RUSTUP) target add aarch64-linux-android x86_64-linux-android 2>/dev/null || true");
+        setup_steps.push("\t@$(RUSTUP) target add aarch64-linux-android x86_64-linux-android");
     }
     if has_ios {
-        setup_steps.push(
-            "\t@$(RUSTUP) target add aarch64-apple-ios aarch64-apple-ios-sim 2>/dev/null || true",
-        );
+        setup_steps.push("\t@$(RUSTUP) target add aarch64-apple-ios aarch64-apple-ios-sim");
     }
     let setup_body = if setup_steps.is_empty() {
         "\t@echo \"  Nenhuma etapa adicional requerida para o ambiente.\""
@@ -283,6 +321,10 @@ pub fn root_makefile(ctx: &TemplateContext) -> String {
         targets.push(
             r#"android-ffi:
 	@$(RUN) ./scripts/build-android-ffi.sh debug
+
+run-android:
+	@command -v jirau >/dev/null 2>&1 || { echo "Erro: instale a CLI jirau para executar o app." >&2; exit 1; }
+	@jirau run android --no-watch
 
 test-android:
 	@cd android && $(RUN) ./gradlew :app:testDebugUnitTest
@@ -305,21 +347,26 @@ build-android: apk-debug
     if has_ios {
         targets.push(format!(
             r#"ios-ffi:
+	@if [ "$$(uname -s)" != "Darwin" ]; then echo "Erro: iOS requer macOS com Xcode." >&2; exit 1; fi
 	@$(RUN) ./scripts/build-ios-ffi.sh debug
 
 ios-project: ios-ffi
 	@cd ios && xcodegen generate
 
+run-ios:
+	@command -v jirau >/dev/null 2>&1 || {{ echo "Erro: instale a CLI jirau para executar o app." >&2; exit 1; }}
+	@jirau run ios --no-watch
+
 build-ios: ios-project
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
 		cd ios && xcodebuild -project {pascal_name}.xcodeproj -scheme {pascal_name} -configuration Debug -destination 'generic/platform=iOS Simulator' build CODE_SIGNING_ALLOWED=NO; \
 	else \
-		echo "ℹ️  Build iOS requer macOS com Xcode."; \
+		echo "Erro: build iOS requer macOS com Xcode." >&2; exit 1; \
 	fi
 
 test-ios: ios-project
 	@if [ "$$(uname -s)" != "Darwin" ]; then \
-		echo "ℹ️  Testes iOS requerem macOS com Xcode."; \
+		echo "Erro: testes iOS requerem macOS com Xcode." >&2; exit 1; \
 	elif [ -z "$(IOS_DEVICE)" ]; then \
 		echo "❌ Nenhum simulador iOS ligado. Inicie um com: xcrun simctl boot <UDID>"; exit 1; \
 	else \
@@ -359,14 +406,18 @@ CARGO          ?= $(shell command -v cargo 2>/dev/null || echo "$$HOME/.cargo/bi
 RUSTUP         ?= $(shell command -v rustup 2>/dev/null || echo "$$HOME/.cargo/bin/rustup")
 ADB            ?= $(shell command -v adb 2>/dev/null || echo "$$HOME/Android/Sdk/platform-tools/adb")
 
-.PHONY: all help setup doctor devices test test-core check format clean
+.PHONY: all help menu setup doctor devices test test-core check format clean
 
-all: help
+all: menu
 
 help:
+	@echo "Execute make para abrir o menu guiado. Alvos diretos são próprios para automação."
 	@echo "🪵 {name} - Comandos disponíveis:"
 	@echo ""
 {help_text}
+
+menu:
+	@MAKE_COMMAND="$(MAKE)" sh scripts/make-menu.sh {menu_args}
 
 setup:
 	@echo "==> Configurando ambiente do projeto..."
@@ -374,7 +425,7 @@ setup:
 	@echo "Setup concluído!"
 
 doctor:
-	@command -v jirau >/dev/null 2>&1 && jirau doctor || $(CARGO) run -- doctor
+	@if command -v jirau >/dev/null 2>&1; then jirau doctor; else echo "Erro: jirau não encontrado no PATH; instale a CLI para diagnosticar o ambiente." >&2; exit 1; fi
 
 devices:
 	@echo "==> Dispositivos detectados:"
@@ -413,7 +464,8 @@ clean:
         name = ctx.name,
         help_text = help_text,
         setup_body = setup_body,
-        extra_targets = extra_targets
+        extra_targets = extra_targets,
+        menu_args = menu_args
     )
 }
 
