@@ -2,9 +2,9 @@
 
 # 🌟 Projetos de Exemplo Gerados com o jirau
 
-Projetos de referência gerados diretamente pela CLI `jirau` (template v0.4.0). Eles são regenerados a partir dos templates, então sempre correspondem ao que `jirau new` produz hoje. Cada um tem um snapshot `.jirau/template-base/`, que o `jirau upgrade` usa como base do 3-way merge.
+Os quatro primeiros são projetos de referência gerados pela CLI `jirau` (template v0.4.0). Eles são regenerados a partir dos templates, então correspondem ao que `jirau new` produz hoje. Cada um tem um snapshot `.jirau/template-base/`, que o `jirau upgrade` usa como base do 3-way merge.
 
-Todos foram validados em simulador iOS (Xcode 27.2) e emulador Android (API 36, x86_64): `jirau run`, `jirau test`, `cargo fmt --check`, `cargo clippy -D warnings` e `cargo test`.
+Esses quatro foram validados em simulador iOS (Xcode 27.2) e emulador Android (API 36, x86_64): `jirau run`, `jirau test`, `cargo fmt --check`, `cargo clippy -D warnings` e `cargo test`. O caderno de gastos, na seção 5, é um app escrito em cima do starter.
 
 ---
 
@@ -79,6 +79,16 @@ jirau new "Secure Vault" \
   --ci \
   --non-interactive
 ```
+
+---
+
+## 📒 5. `local-ledger` (caderno de gastos)
+
+- **Plataformas**: Android, iOS e desktop.
+- **Caso**: a pessoa registra um gasto local. O núcleo aplica dois SQL timestamped na abertura. A segunda versão acrescenta `category` e conserva as linhas antigas com `geral`.
+- **SQL**: os bytes de subida estão em `crates/local-ledger-core/sql/` e batem com `database-migrator/examples/local-ledger/phone`.
+- **Origem**: saiu de `jirau new` com o template starter. O caderno foi escrito por cima. `.jirau/template-base/` continua o starter.
+- **Checagem daqui**: `cargo test` do núcleo e da FFI, e `cargo check` do desktop. Este host não ligou o binário desktop (falta `libxkbcommon`) e não executou Android nem iOS.
 
 ---
 

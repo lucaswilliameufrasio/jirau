@@ -1,0 +1,9 @@
+[package]
+name = "local-ledger-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+dbm-sqlite = { git = "https://github.com/lucaswilliameufrasio/dbm-sqlite", rev = "8fe296fd5c7517a9590e388c2ec38c217910b0b5" }
