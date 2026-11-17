@@ -11,7 +11,7 @@ Nov 7, 2026 · Lucas Eufrasio
 > - O núcleo Rust é linkado de verdade nas duas plataformas pelo modo *library* do UniFFI, via `scripts/build-ios-ffi.sh` e `scripts/build-android-ffi.sh` (este último chamado pelo Gradle no `preBuild`).
 > - As versões fixadas saíram do `libs.versions.toml` e do `Cargo.toml` como fonte de verdade: agora ficam em `src/templates/versions.rs` e são conferidas nos registros oficiais por `scripts/check-template-versions.sh`. As versões citadas na seção "Build rápido" (Gradle 8.14 etc.) são do satchel na época.
 > - O Android usa só Gradle. O Amper chegou a ser suportado e foi removido (o modo plugin do Gradle foi descontinuado e o Amper standalone não tem versão estável 1.0).
-> - Há suporte a desktop (Rune UI), SQLite (`rusqlite`), um template `vault` com criptografia e a CLI em inglês e português (`--lang`).
+> - Há suporte a desktop (Rune UI), SQLite (`dbm-sqlite`), um template `vault` com criptografia e a CLI em inglês e português (`--lang`).
 >
 > Veja o [README](../README.pt-BR.md) para o estado atual.
 

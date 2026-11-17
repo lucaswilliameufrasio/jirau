@@ -1,7 +1,6 @@
 use aws_lc_rs::aead::{AES_256_GCM_SIV, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::sync::Mutex;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -123,17 +122,26 @@ pub fn generate_vault_key() -> Vec<u8> {
 }
 
 /// Linha do esquema antigo (segredo em texto puro), lida só na migração.
-type LegacyRow = (
-    String,
-    String,
-    String,
-    Option<String>,
-    String,
-    String,
-    i32,
-    i64,
-    i64,
-);
+struct LegacyRow {
+    id: String,
+    title: String,
+    category: String,
+    username: Option<String>,
+    secret: String,
+    tags: String,
+    is_favorite: i32,
+    created_at: i64,
+    updated_at: i64,
+}
+
+/// Arquivo que o `dbm-sqlite` ainda não reconhece. Ele recusa qualquer banco
+/// que já tenha tabelas e não tenha `dbm_sqlite_journal`, então a migração
+/// lê as linhas, abre um arquivo novo e só então apaga a cópia anterior.
+enum PriorVault {
+    Direct,
+    Plaintext(Vec<LegacyRow>),
+    Ciphertext(Vec<StoredItem>),
+}
 
 /// Linha do banco antes de o segredo ser decifrado.
 struct StoredItem {
@@ -219,8 +227,9 @@ pub struct VaultItemInput {
 /// Cofre local: metadados (título, usuário, tags) ficam pesquisáveis no SQLite;
 /// o segredo de cada item é cifrado com a chave do cofre antes de ser gravado.
 pub struct VaultEngine {
-    conn: Mutex<Connection>,
+    database: Option<dbm_sqlite::Database>,
     cipher: LessSafeKey,
+    scratch: Option<std::path::PathBuf>,
 }
 
 impl VaultEngine {
@@ -228,39 +237,80 @@ impl VaultEngine {
     /// todas as aberturas; uma chave diferente é recusada com
     /// [`VaultError::WrongKeyOrCorrupted`].
     pub fn open(path: &str, key: &[u8]) -> Result<Self, VaultError> {
-        Self::from_connection(Connection::open(path)?, key)
-    }
-
-    /// Cofre efêmero (testes e demos), com uma chave aleatória descartável.
-    pub fn in_memory() -> Result<Self, VaultError> {
-        Self::from_connection(Connection::open_in_memory()?, &generate_vault_key())
-    }
-
-    fn from_connection(mut conn: Connection, key: &[u8]) -> Result<Self, VaultError> {
         if key.len() != VAULT_KEY_LEN {
             return Err(VaultError::InvalidKey);
         }
-        let cipher = LessSafeKey::new(
-            UnboundKey::new(&AES_256_GCM_SIV, key).map_err(|_| VaultError::InvalidKey)?,
-        );
+        let path = resolved_database_path(path).map_err(VaultError::DatabaseError)?;
+        match prior_vault(&path)? {
+            PriorVault::Direct => {
+                let database = dbm_sqlite::Database::open(&path, &[])
+                    .map_err(|err| VaultError::DatabaseError(err.to_string()))?;
+                Self::from_database(database, key, None)
+            }
+            PriorVault::Plaintext(rows) => {
+                Self::adopt(&path, key, |engine| engine.import_plaintext(&rows))
+            }
+            PriorVault::Ciphertext(rows) => {
+                confirm_existing_key(&path, key)?;
+                Self::adopt(&path, key, |engine| engine.import_ciphertext(&rows))
+            }
+        }
+    }
+
+    /// Cofre efêmero (testes e demos), com uma chave aleatória descartável.
+    /// O journal precisa de um arquivo. O diretório some quando o engine cai.
+    pub fn in_memory() -> Result<Self, VaultError> {
+        let directory = scratch_directory();
+        std::fs::create_dir_all(&directory)
+            .map_err(|err| VaultError::DatabaseError(err.to_string()))?;
+        let path = directory.join("vault.sqlite");
+        let Some(path) = path.to_str() else {
+            let _ = std::fs::remove_dir_all(&directory);
+            return Err(VaultError::DatabaseError(
+                "caminho do arquivo temporário não é unicode".to_string(),
+            ));
+        };
+        match Self::open(path, &generate_vault_key()) {
+            Ok(mut engine) => {
+                engine.scratch = Some(directory);
+                Ok(engine)
+            }
+            Err(err) => {
+                let _ = std::fs::remove_dir_all(&directory);
+                Err(err)
+            }
+        }
+    }
+
+    fn from_database(
+        database: dbm_sqlite::Database,
+        key: &[u8],
+        scratch: Option<std::path::PathBuf>,
+    ) -> Result<Self, VaultError> {
+        let cipher = vault_cipher(key)?;
+        let mut conn = database
+            .connection()
+            .map_err(|err| VaultError::DatabaseError(err.to_string()))?;
         // Sobrescreve com zeros o conteúdo de linhas removidas/atualizadas.
         conn.pragma_update(None, "secure_delete", "ON")?;
         Self::init_schema(&mut conn, &cipher)?;
+        drop(conn);
         Ok(Self {
-            conn: Mutex::new(conn),
+            database: Some(database),
             cipher,
+            scratch,
         })
     }
 
-    fn init_schema(conn: &mut Connection, cipher: &LessSafeKey) -> Result<(), VaultError> {
-        let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        let has_items_table: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vault_items')",
-            [],
-            |r| r.get(0),
-        )?;
-        let legacy_plaintext = version == 0 && has_items_table;
+    fn connection(&self) -> Result<dbm_sqlite::ConnectionGuard<'_>, VaultError> {
+        self.database
+            .as_ref()
+            .ok_or_else(|| VaultError::DatabaseError("a conexão já foi encerrada".to_string()))?
+            .connection()
+            .map_err(|err| VaultError::DatabaseError(err.to_string()))
+    }
 
+    fn init_schema(conn: &mut Connection, cipher: &LessSafeKey) -> Result<(), VaultError> {
         let tx = conn.transaction()?;
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS vault_meta (id TEXT PRIMARY KEY, value BLOB NOT NULL);",
@@ -290,11 +340,6 @@ impl VaultEngine {
             }
         }
 
-        if legacy_plaintext {
-            // Versões antigas do template gravavam o segredo em texto puro.
-            tx.execute_batch("ALTER TABLE vault_items RENAME TO vault_items_plaintext;")?;
-        }
-
         tx.execute_batch(
             r#"
             CREATE TABLE IF NOT EXISTS vault_items (
@@ -308,53 +353,99 @@ impl VaultEngine {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
-            "#,
-        )?;
-
-        if legacy_plaintext {
-            let rows: Vec<LegacyRow> = {
-                let mut stmt = tx.prepare(
-                    "SELECT id, title, category, username, secret_payload, tags, is_favorite, created_at, updated_at FROM vault_items_plaintext",
-                )?;
-                let mapped = stmt.query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        r.get(6)?,
-                        r.get(7)?,
-                        r.get(8)?,
-                    ))
-                })?;
-                mapped.collect::<Result<_, _>>()?
-            };
-            for (id, title, category, username, secret, tags, fav, created, updated) in rows {
-                let blob = seal(cipher, secret.as_bytes(), id.as_bytes())?;
-                tx.execute(
-                    "INSERT INTO vault_items (id, title, category, username, secret_cipher, tags, is_favorite, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![id, title, category, username, blob, tags, fav, created, updated],
-                )?;
-            }
-            tx.execute_batch("DROP TABLE vault_items_plaintext;")?;
-        }
-
-        tx.execute_batch(&format!(
-            r#"
             CREATE INDEX IF NOT EXISTS idx_vault_category ON vault_items(category);
             CREATE INDEX IF NOT EXISTS idx_vault_favorite ON vault_items(is_favorite);
-            PRAGMA user_version = {SCHEMA_VERSION};
-            "#
-        ))?;
+            "#,
+        )?;
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         tx.commit()?;
-
-        if legacy_plaintext {
-            // Reescreve o arquivo para não deixar o texto puro em páginas livres.
-            conn.execute_batch("VACUUM;")?;
-        }
         Ok(())
+    }
+
+    fn import_plaintext(&self, rows: &[LegacyRow]) -> Result<(), VaultError> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        for row in rows {
+            let blob = seal(&self.cipher, row.secret.as_bytes(), row.id.as_bytes())?;
+            tx.execute(
+                "INSERT INTO vault_items (id, title, category, username, secret_cipher, tags, is_favorite, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    row.id,
+                    row.title,
+                    row.category,
+                    row.username,
+                    blob,
+                    row.tags,
+                    row.is_favorite,
+                    row.created_at,
+                    row.updated_at
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn import_ciphertext(&self, rows: &[StoredItem]) -> Result<(), VaultError> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        for row in rows {
+            let favorite = if row.is_favorite { 1 } else { 0 };
+            tx.execute(
+                "INSERT INTO vault_items (id, title, category, username, secret_cipher, tags, is_favorite, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    row.id,
+                    row.title,
+                    row.category,
+                    row.username,
+                    row.secret_cipher,
+                    row.tags,
+                    favorite,
+                    row.created_at,
+                    row.updated_at
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Troca um arquivo anterior por um banco com journal. Se a abertura ou a
+    /// cópia falha, o arquivo original volta para o mesmo caminho.
+    fn adopt(
+        path: &str,
+        key: &[u8],
+        import: impl FnOnce(&Self) -> Result<(), VaultError>,
+    ) -> Result<Self, VaultError> {
+        let path_buf = std::path::PathBuf::from(path);
+        let backup = move_aside(&path_buf)?;
+        remove_sidecars(&path_buf);
+        let database = match dbm_sqlite::Database::open(path, &[]) {
+            Ok(database) => database,
+            Err(err) => {
+                restore_aside(&path_buf, &backup);
+                return Err(VaultError::DatabaseError(err.to_string()));
+            }
+        };
+        let engine = match Self::from_database(database, key, None) {
+            Ok(engine) => engine,
+            Err(err) => {
+                let _ = std::fs::remove_file(&path_buf);
+                restore_aside(&path_buf, &backup);
+                return Err(err);
+            }
+        };
+        if let Err(err) = import(&engine) {
+            drop(engine);
+            let _ = std::fs::remove_file(&path_buf);
+            restore_aside(&path_buf, &backup);
+            return Err(err);
+        }
+        if let Err(err) = scrub_backup(&backup) {
+            drop(engine);
+            return Err(err);
+        }
+        Ok(engine)
     }
 
     fn decrypt(&self, stored: StoredItem) -> Result<VaultItem, VaultError> {
@@ -397,7 +488,7 @@ impl VaultEngine {
         let tags_json = serde_json::to_string(&tags).unwrap_or_else(|_| "[]".to_string());
         let secret_cipher = seal(&self.cipher, secret_payload.as_bytes(), item_id.as_bytes())?;
 
-        let conn = self.conn.lock().unwrap();
+        let conn = self.connection()?;
         conn.execute(
             r#"
             INSERT INTO vault_items (id, title, category, username, secret_cipher, tags, is_favorite, created_at, updated_at)
@@ -443,7 +534,7 @@ impl VaultEngine {
 
     pub fn get_item(&self, id: &str) -> Result<VaultItem, VaultError> {
         let stored = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.connection()?;
             conn.query_row(
                 &format!("{SELECT_COLUMNS} WHERE id = ?1"),
                 params![id],
@@ -458,7 +549,7 @@ impl VaultEngine {
     }
 
     pub fn delete_item(&self, id: &str) -> Result<bool, VaultError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.connection()?;
         let affected = conn.execute("DELETE FROM vault_items WHERE id = ?1", params![id])?;
         Ok(affected > 0)
     }
@@ -491,7 +582,7 @@ impl VaultEngine {
         sql.push_str(" ORDER BY is_favorite DESC, updated_at DESC");
 
         let stored: Vec<StoredItem> = {
-            let conn = self.conn.lock().unwrap();
+            let conn = self.connection()?;
             let mut stmt = conn.prepare(&sql)?;
             let param_refs: Vec<&dyn rusqlite::ToSql> =
                 params_vec.iter().map(|p| p.as_ref()).collect();
@@ -503,7 +594,7 @@ impl VaultEngine {
     }
 
     pub fn toggle_favorite(&self, id: &str) -> Result<bool, VaultError> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.connection()?;
         let current_fav: i32 = conn
             .query_row(
                 "SELECT is_favorite FROM vault_items WHERE id = ?1",
@@ -553,6 +644,209 @@ impl VaultEngine {
 
         Ok(stats)
     }
+}
+
+impl Drop for VaultEngine {
+    fn drop(&mut self) {
+        self.database.take();
+        if let Some(directory) = self.scratch.take() {
+            let _ = std::fs::remove_dir_all(directory);
+        }
+    }
+}
+
+fn vault_cipher(key: &[u8]) -> Result<LessSafeKey, VaultError> {
+    let unbound = UnboundKey::new(&AES_256_GCM_SIV, key).map_err(|_| VaultError::InvalidKey)?;
+    Ok(LessSafeKey::new(unbound))
+}
+
+fn prior_vault(path: &str) -> Result<PriorVault, VaultError> {
+    let file = std::path::Path::new(path);
+    if !file.exists() {
+        return Ok(PriorVault::Direct);
+    }
+    let symlink = file
+        .symlink_metadata()
+        .map(|metadata| metadata.file_type().is_symlink())
+        .unwrap_or(false);
+    if symlink {
+        return Ok(PriorVault::Direct);
+    }
+    let conn = match Connection::open(path) {
+        Ok(conn) => conn,
+        Err(_) => return Ok(PriorVault::Direct),
+    };
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let tables = table_names(&conn)?;
+    if tables.iter().any(|name| name == "dbm_sqlite_journal") || !vault_tables_only(&tables) {
+        return Ok(PriorVault::Direct);
+    }
+    let columns = column_names(&conn)?;
+    let plaintext = columns.iter().any(|name| name == "secret_payload");
+    let ciphertext = columns.iter().any(|name| name == "secret_cipher");
+    if plaintext && !ciphertext {
+        return Ok(PriorVault::Plaintext(read_plaintext_rows(&conn)?));
+    }
+    if ciphertext && !plaintext {
+        return Ok(PriorVault::Ciphertext(read_ciphertext_rows(&conn)?));
+    }
+    Ok(PriorVault::Direct)
+}
+
+fn table_names(conn: &Connection) -> Result<Vec<String>, rusqlite::Error> {
+    let mut statement = conn.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+    )?;
+    let rows = statement.query_map([], |row| row.get(0))?;
+    rows.collect()
+}
+
+fn vault_tables_only(tables: &[String]) -> bool {
+    if tables.is_empty() {
+        return false;
+    }
+    let mut saw_items = false;
+    for name in tables {
+        if name == "vault_items" {
+            saw_items = true;
+            continue;
+        }
+        if name != "vault_meta" {
+            return false;
+        }
+    }
+    saw_items
+}
+
+fn column_names(conn: &Connection) -> Result<Vec<String>, rusqlite::Error> {
+    let mut statement = conn.prepare("PRAGMA table_info(vault_items)")?;
+    let rows = statement.query_map([], |row| row.get(1))?;
+    rows.collect()
+}
+
+fn read_plaintext_rows(conn: &Connection) -> Result<Vec<LegacyRow>, rusqlite::Error> {
+    let mut statement = conn.prepare(
+        "SELECT id, title, category, username, secret_payload, tags, is_favorite, created_at, updated_at FROM vault_items",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(LegacyRow {
+            id: row.get(0)?,
+            title: row.get(1)?,
+            category: row.get(2)?,
+            username: row.get(3)?,
+            secret: row.get(4)?,
+            tags: row.get(5)?,
+            is_favorite: row.get(6)?,
+            created_at: row.get(7)?,
+            updated_at: row.get(8)?,
+        })
+    })?;
+    rows.collect()
+}
+
+fn read_ciphertext_rows(conn: &Connection) -> Result<Vec<StoredItem>, rusqlite::Error> {
+    let mut statement = conn.prepare(SELECT_COLUMNS)?;
+    let rows = statement.query_map([], stored_item_from_row)?;
+    rows.collect()
+}
+
+fn confirm_existing_key(path: &str, key: &[u8]) -> Result<(), VaultError> {
+    let cipher = vault_cipher(key)?;
+    let conn = Connection::open(path)?;
+    let blob: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT value FROM vault_meta WHERE id = ?1",
+            params![KEY_CHECK_ID],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(blob) = blob else {
+        return Err(VaultError::WrongKeyOrCorrupted);
+    };
+    if unseal(&cipher, &blob, KEY_CHECK_ID.as_bytes())? != KEY_CHECK_PLAINTEXT {
+        return Err(VaultError::WrongKeyOrCorrupted);
+    }
+    Ok(())
+}
+
+fn aside_path(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".pre-journal");
+    path.with_file_name(name)
+}
+
+fn move_aside(path: &std::path::Path) -> Result<std::path::PathBuf, VaultError> {
+    let backup = aside_path(path);
+    std::fs::copy(path, &backup).map_err(|err| VaultError::DatabaseError(err.to_string()))?;
+    if let Err(err) = std::fs::remove_file(path) {
+        let _ = scrub_backup(&backup);
+        return Err(VaultError::DatabaseError(err.to_string()));
+    }
+    Ok(backup)
+}
+
+fn restore_aside(path: &std::path::Path, backup: &std::path::Path) {
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::rename(backup, path);
+}
+
+fn remove_sidecars(path: &std::path::Path) {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let _ = std::fs::remove_file(std::path::PathBuf::from(sidecar));
+    }
+}
+
+fn scrub_backup(backup: &std::path::Path) -> Result<(), VaultError> {
+    if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(backup) {
+        let length = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+        let zeros = vec![0u8; 8192];
+        let mut left = length;
+        while left > 0 {
+            let count = std::cmp::min(left as usize, zeros.len());
+            std::io::Write::write_all(&mut file, &zeros[..count])
+                .map_err(|err| VaultError::DatabaseError(err.to_string()))?;
+            left -= count as u64;
+        }
+        let _ = std::io::Write::flush(&mut file);
+    }
+    std::fs::remove_file(backup).map_err(|err| VaultError::DatabaseError(err.to_string()))?;
+    Ok(())
+}
+
+/// O `dbm-sqlite` recusa um caminho que atravessa um symlink. No Apple, `/var` é um.
+fn resolved_database_path(path: &str) -> Result<String, String> {
+    let path = std::path::Path::new(path);
+    let name = path
+        .file_name()
+        .ok_or_else(|| "caminho sem nome de arquivo".to_string())?;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    let parent = parent.canonicalize().map_err(|err| err.to_string())?;
+    parent
+        .join(name)
+        .to_str()
+        .map(str::to_string)
+        .ok_or_else(|| "caminho não é unicode".to_string())
+}
+
+fn scratch_directory() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "jirau-vault-{}-{}-{}",
+        std::process::id(),
+        n,
+        nanos
+    ))
 }
 
 // =============================================================================
@@ -832,7 +1126,7 @@ mod tests {
         let a = save_secret(&engine, "A", "segredo-do-a");
         let b = save_secret(&engine, "B", "segredo-do-b");
         {
-            let conn = engine.conn.lock().unwrap();
+            let conn = engine.connection().unwrap();
             conn.execute(
                 "UPDATE vault_items SET secret_cipher = (SELECT secret_cipher FROM vault_items WHERE id = ?1) WHERE id = ?2",
                 params![a.id, b.id],
@@ -889,6 +1183,38 @@ mod tests {
         // Reabrir não migra de novo e continua exigindo a mesma chave.
         let engine = VaultEngine::open(path.to_str().unwrap(), &key).unwrap();
         assert_eq!(engine.list_items(None, None).unwrap().len(), 1);
+        drop(engine);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_encrypted_vault_without_journal_keeps_the_secret() {
+        let path = temp_db_path("pre-journal");
+        let key = generate_vault_key();
+        let secret = "SegredoDoCofreSemJournal#1";
+        let id = {
+            let engine = VaultEngine::open(path.to_str().unwrap(), &key).unwrap();
+            save_secret(&engine, "Banco", secret).id
+        };
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("DROP TABLE dbm_sqlite_journal;")
+                .unwrap();
+        }
+
+        assert!(matches!(
+            VaultEngine::open(path.to_str().unwrap(), &generate_vault_key()),
+            Err(VaultError::WrongKeyOrCorrupted)
+        ));
+        let raw = std::fs::read(&path).unwrap();
+        assert!(
+            !raw.windows(secret.len())
+                .any(|window| window == secret.as_bytes()),
+            "a chave errada não pode reescrever o arquivo"
+        );
+
+        let engine = VaultEngine::open(path.to_str().unwrap(), &key).unwrap();
+        assert_eq!(engine.get_item(&id).unwrap().secret_payload, secret);
         drop(engine);
         let _ = std::fs::remove_file(&path);
     }

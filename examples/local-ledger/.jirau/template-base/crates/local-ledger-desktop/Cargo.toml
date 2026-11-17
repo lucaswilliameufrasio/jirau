@@ -1,0 +1,13 @@
+[package]
+name = "local-ledger-desktop"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "local-ledger-desktop"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+local-ledger-core = { path = "../local-ledger-core" }
+rune = { git = "https://github.com/anomalyco/rune" }

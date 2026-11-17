@@ -31,8 +31,8 @@ cli.new.storage:
   en: "Local persistence layer (none, sqlite)"
   pt-BR: "Camada de persistência local (none, sqlite)"
 cli.new.sqlite:
-  en: "Enable embedded SQLite via rusqlite"
-  pt-BR: "Ativa SQLite embutido via rusqlite"
+  en: "Enable embedded SQLite through dbm-sqlite"
+  pt-BR: "Ativa SQLite embutido pelo dbm-sqlite"
 cli.new.android_build_system:
   en: "Android build system (only gradle; amper is no longer supported)"
   pt-BR: "Sistema de build do Android (apenas gradle; amper não é mais suportado)"

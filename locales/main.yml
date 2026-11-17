@@ -37,8 +37,8 @@ main.storage_option_none:
   en: "None (pure in-memory state)"
   pt-BR: "Nenhuma (Estado puramente em memória)"
 main.storage_option_sqlite:
-  en: "Embedded SQLite (rusqlite in the Rust core)"
-  pt-BR: "SQLite embutido (rusqlite no core Rust)"
+  en: "Embedded SQLite (dbm-sqlite in the Rust core)"
+  pt-BR: "SQLite embutido (dbm-sqlite no core Rust)"
 main.prompt_storage:
   en: "Local persistence layer:"
   pt-BR: "Camada de persistência local:"

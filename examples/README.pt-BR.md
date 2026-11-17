@@ -2,16 +2,16 @@
 
 # 🌟 Projetos de Exemplo Gerados com o jirau
 
-Projetos de referência gerados diretamente pela CLI `jirau` (template v0.4.0). Eles são regenerados a partir dos templates, então sempre correspondem ao que `jirau new` produz hoje. Cada um tem um snapshot `.jirau/template-base/`, que o `jirau upgrade` usa como base do 3-way merge.
+Os quatro primeiros são projetos de referência gerados pela CLI `jirau` (template v0.4.0). Eles são regenerados a partir dos templates, então correspondem ao que `jirau new` produz hoje. Cada um tem um snapshot `.jirau/template-base/`, que o `jirau upgrade` usa como base do 3-way merge.
 
-Todos foram validados em simulador iOS (Xcode 27.2) e emulador Android (API 36, x86_64): `jirau run`, `jirau test`, `cargo fmt --check`, `cargo clippy -D warnings` e `cargo test`.
+Esses quatro foram validados em simulador iOS (Xcode 27.2) e emulador Android (API 36, x86_64): `jirau run`, `jirau test`, `cargo fmt --check`, `cargo clippy -D warnings` e `cargo test`. O caderno de gastos, na seção 5, é um app escrito em cima do starter.
 
 ---
 
 ## 📱 1. `all-platforms-showcase` (configuração completa)
 
 - **Plataformas**: Android (Jetpack Compose), iOS (SwiftUI) e Desktop (Rune UI em Rust puro).
-- **Persistência**: SQLite embutido via `rusqlite` no núcleo Rust (`StorageEngine`).
+- **Persistência**: SQLite embutido pelo `dbm-sqlite` no núcleo Rust (`StorageEngine`).
 - **Build Android**: Gradle (Kotlin DSL + version catalog). O Gradle compila o núcleo Rust via `scripts/build-android-ffi.sh` antes de cada build.
 - **Tema de UI**: Material 3 estendido. **Plugins**: `logger`, `analytics`.
 - **Testes**: integração UniFFI, testes instrumentados Android (ViewModel + UI Compose contra o núcleo Rust real) e XCTest no iOS.
@@ -47,7 +47,7 @@ jirau new mobile-gradle-starter \
 ## 🖥️ 3. `desktop-first-sqlite` (desktop)
 
 - **Plataformas**: Desktop (Rune UI, acelerado por GPU).
-- **Persistência**: SQLite local via `rusqlite` no núcleo.
+- **Persistência**: SQLite local pelo `dbm-sqlite` no núcleo.
 - **Sem FFI**: o app desktop usa a crate Rust diretamente.
 
 ```bash
@@ -79,6 +79,16 @@ jirau new "Secure Vault" \
   --ci \
   --non-interactive
 ```
+
+---
+
+## 📒 5. `local-ledger` (caderno de gastos)
+
+- **Plataformas**: Android, iOS e desktop.
+- **Caso**: a pessoa registra um gasto local. O núcleo aplica dois SQL timestamped na abertura. A segunda versão acrescenta `category` e conserva as linhas antigas com `geral`.
+- **SQL**: os bytes de subida estão em `crates/local-ledger-core/sql/` e batem com `database-migrator/examples/local-ledger/phone`.
+- **Origem**: saiu de `jirau new` com o template starter. O caderno foi escrito por cima. `.jirau/template-base/` continua o starter.
+- **Checagem daqui**: `cargo test` do núcleo e da FFI, e `cargo check` do desktop. Este host não ligou o binário desktop (falta `libxkbcommon`) e não executou Android nem iOS.
 
 ---
 

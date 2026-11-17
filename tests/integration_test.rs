@@ -1,4 +1,5 @@
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 use tempfile::tempdir;
 
 #[test]
@@ -151,8 +152,10 @@ fn test_sqlite_scaffold_and_amper_is_rejected() {
     let app_dir = temp.path().join("sql-app");
     let core_cargo =
         std::fs::read_to_string(app_dir.join("crates/sql-app-core/Cargo.toml")).unwrap();
-    assert!(core_cargo.contains("rusqlite"));
+    assert!(core_cargo.contains("dbm-sqlite"));
+    assert!(!core_cargo.contains("rusqlite"));
     let core_lib = std::fs::read_to_string(app_dir.join("crates/sql-app-core/src/lib.rs")).unwrap();
+    assert!(core_lib.contains("dbm_sqlite::Database::open"));
     assert!(core_lib.contains("StorageEngine"));
     assert!(app_dir.join("android/gradlew").exists());
 
@@ -445,4 +448,98 @@ fn test_vault_template_and_ci_workflow() {
     let jirau_toml = std::fs::read_to_string(app_dir.join("jirau.toml")).unwrap();
     assert!(jirau_toml.contains("template = \"vault\""));
     assert!(jirau_toml.contains("storage = \"sqlite\""));
+}
+
+fn cargo_in(dir: &Path, target_dir: &Path, args: &[&str]) -> Output {
+    Command::new("cargo")
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", target_dir)
+        .args(args)
+        .output()
+        .unwrap_or_else(|err| panic!("falha ao invocar cargo: {err}"))
+}
+
+fn assert_cargo_ok(output: &Output, what: &str) {
+    if output.status.success() {
+        return;
+    }
+    panic!(
+        "{what} falhou\n--- stdout ---\n{}\n--- stderr ---\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Os dois cores compartilham um `CARGO_TARGET_DIR` para não disputar o mesmo
+/// checkout do `dbm-sqlite` em testes paralelos.
+#[test]
+fn test_sqlite_cores_migrate_with_dbm_sqlite() {
+    let temp = tempdir().unwrap();
+    let jirau_bin = env!("CARGO_BIN_EXE_jirau");
+    let target_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/dbm-sqlite-scaffold");
+    let rev = "8fe296fd5c7517a9590e388c2ec38c217910b0b5";
+
+    let scaffolds = [
+        ("sql-kv", Vec::<&str>::new()),
+        ("sql-vault", vec!["--template", "vault"]),
+    ];
+    for (name, extra) in scaffolds {
+        let mut args = vec![
+            "new",
+            name,
+            "--package",
+            "com.test.sql",
+            "--android",
+            "--sqlite",
+            "--non-interactive",
+        ];
+        args.extend(extra);
+        let status = Command::new(jirau_bin)
+            .current_dir(temp.path())
+            .args(&args)
+            .status()
+            .unwrap_or_else(|err| panic!("falha ao invocar jirau new: {err}"));
+        assert!(status.success(), "jirau new {name} deve ter sucesso");
+
+        let cargo = std::fs::read_to_string(
+            temp.path()
+                .join(name)
+                .join(format!("crates/{name}-core/Cargo.toml")),
+        )
+        .unwrap();
+        assert!(
+            cargo.contains(&format!(
+                "dbm-sqlite = {{ git = \"https://github.com/lucaswilliameufrasio/dbm-sqlite\", rev = \"{rev}\" }}"
+            )),
+            "{cargo}"
+        );
+    }
+
+    let kv_cargo =
+        std::fs::read_to_string(temp.path().join("sql-kv/crates/sql-kv-core/Cargo.toml")).unwrap();
+    assert!(!kv_cargo.contains("rusqlite"));
+    let vault_cargo = std::fs::read_to_string(
+        temp.path()
+            .join("sql-vault/crates/sql-vault-core/Cargo.toml"),
+    )
+    .unwrap();
+    assert!(vault_cargo.contains("rusqlite"));
+
+    for (dir_name, package) in [("sql-kv", "sql-kv-core"), ("sql-vault", "sql-vault-core")] {
+        let app_dir = temp.path().join(dir_name);
+        let tested = cargo_in(&app_dir, &target_dir, &["test", "-p", package]);
+        assert_cargo_ok(&tested, &format!("cargo test -p {package}"));
+
+        let tree = cargo_in(
+            &app_dir,
+            &target_dir,
+            &["tree", "-p", package, "--edges", "normal,dev,build"],
+        );
+        assert_cargo_ok(&tree, &format!("cargo tree -p {package}"));
+        let text = String::from_utf8_lossy(&tree.stdout);
+        assert!(text.contains("dbm-sqlite"), "{text}");
+        assert!(text.contains("rusqlite"), "{text}");
+        assert!(!text.contains("tokio"), "{text}");
+        assert!(!text.contains("database-migrator"), "{text}");
+    }
 }
